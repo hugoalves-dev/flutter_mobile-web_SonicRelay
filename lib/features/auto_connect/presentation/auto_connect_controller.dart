@@ -2,12 +2,16 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/di/app_providers.dart';
+import '../../../app/di/lan_providers.dart';
+import '../../../core/webrtc/connectivity_modes.dart';
 import '../../sessions/data/dto/discoverable_session.dart';
 import '../../sessions/data/sessions_repository.dart';
 import '../../sessions/presentation/join_session_view_model.dart';
 import '../domain/auto_connect_policy.dart';
 import '../domain/auto_connect_settings.dart';
 import 'auto_connect_settings_notifier.dart';
+import 'paired_publishers_provider.dart';
 
 typedef AutoConnectTimerFactory =
     Timer Function(Duration duration, void Function() callback);
@@ -16,6 +20,8 @@ typedef AutoConnectTimerFactory =
 final autoConnectTimerFactoryProvider = Provider<AutoConnectTimerFactory>(
   (ref) => Timer.new,
 );
+
+final initialShortcutPauseProvider = Provider<bool>((ref) => false);
 
 enum AutoConnectPhase { off, waiting, connecting, paused, error }
 
@@ -49,11 +55,18 @@ class AutoConnectController extends Notifier<AutoConnectStatus> {
   String? _message;
   bool _inFlight = false;
   bool _attached = false;
+  bool _shortcutPaused = false;
+  Object? _shortcutRequest;
+  Future<void> _pauseWrite = Future.value();
+  int _pauseGeneration = 0;
+  void Function()? _cancelShortcutDelay;
 
   @override
   AutoConnectStatus build() {
+    _shortcutPaused = ref.read(initialShortcutPauseProvider);
     ref.listen(autoConnectSettingsProvider, (_, _) => unawaited(_evaluate()));
     ref.onDispose(cancelPending);
+    ref.onDispose(() => _cancelShortcutDelay?.call());
     return _idleStatus();
   }
 
@@ -83,16 +96,182 @@ class AutoConnectController extends Notifier<AutoConnectStatus> {
   /// an explicit [resume], so the session just left is not immediately rejoined.
   void pauseAfterLeave(String? sessionId) {
     _paused = true;
+    _pauseGeneration++;
     cancelPending();
     state = _idleStatus();
   }
 
   /// The user's explicit go-ahead; it may rejoin the session that was left (the desktop
   /// keeps one session id alive for hours by rotating its code).
-  void resume() {
+  Future<void> resume() async {
     _paused = false;
     _message = null;
+    if (_shortcutPaused) await _setShortcutPause(false);
+    if (!ref.mounted) return;
     unawaited(_evaluate());
+  }
+
+  Future<void> disconnectShortcut() {
+    _shortcutRequest = null;
+    _cancelShortcutDelay?.call();
+    pauseAfterLeave(null);
+    ref.read(joinSessionViewModelProvider.notifier).cancelJoin();
+    return _setShortcutPause(true);
+  }
+
+  Future<void> _setShortcutPause(bool paused) {
+    _shortcutPaused = paused;
+    state = _idleStatus();
+    final storage = ref.read(autoConnectStorageProvider);
+    return _pauseWrite = _pauseWrite
+        .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+        .then((_) => storage.writeShortcutPause(paused));
+  }
+
+  /// A one-shot request uses the same settings, target selection and join
+  /// view model as normal auto-connect. Its retries end with this request.
+  Future<String?> connectShortcut({
+    required bool Function() canJoin,
+    required Future<void> Function() prepare,
+    required void Function() onJoined,
+  }) async {
+    if (_shortcutRequest != null) return null;
+    final request = _shortcutRequest = Object();
+    bool current() => ref.mounted && identical(_shortcutRequest, request);
+    cancelPending();
+    try {
+      await resume();
+      if (!current()) return null;
+      if (!canJoin()) return null;
+      await prepare();
+      if (!current()) return null;
+
+      final settings = await ref.read(autoConnectSettingsProvider.future);
+      if (!current()) return null;
+      final id = settings.publisherDeviceId;
+      if (id == null || id == publicRadioPublisherDeviceId) {
+        return 'Choose a paired publisher in Settings → Auto-connect.';
+      }
+
+      final mode = ref.read(connectivityModeProvider);
+      final cloudAllowed = ConnectivityModes.allowsCloud(mode);
+      final lanAllowed = ref.read(lanEnabledProvider);
+      bool eligible() =>
+          current() &&
+          canJoin() &&
+          _settings.publisherDeviceId == id &&
+          ref.read(connectivityModeProvider) == mode;
+
+      final repository = ref.read(sessionsRepositoryProvider);
+      final join = ref.read(joinSessionViewModelProvider.notifier);
+      for (var attempt = 0; attempt < 3; attempt++) {
+        if (!eligible()) return null;
+        final lan = lanAllowed
+            ? (await ref.read(trustedPublisherStoreProvider).list())
+                  .where((publisher) => publisher.publisherDeviceId == id)
+                  .firstOrNull
+            : null;
+        if (!eligible()) return null;
+
+        Future<DiscoverableSession?> discover() async {
+          if (!cloudAllowed || !eligible()) return null;
+          // RelayControl discovery returns sessions for active viewer
+          // pairings, and joinById checks the pairing again at join time.
+          final sessions = await repository.discover().timeout(
+            const Duration(seconds: 10),
+            onTimeout: () => const [],
+          );
+          if (!eligible()) return null;
+          return AutoConnectPolicy.pick(
+            settings: settings.copyWith(enabled: true),
+            paused: false,
+            stopped: false,
+            joinStatus: JoinSessionStatus.idle,
+            sessions: sessions,
+            blocked: const {},
+            coolingDown: const {},
+          );
+        }
+
+        if (ref.read(joinSessionViewModelProvider).isJoining) return null;
+        if (lan != null) {
+          await join.joinLan(
+            lan,
+            canCommit: eligible,
+            cloudFallback: () async {
+              final target = await discover();
+              if (target == null) return null;
+              try {
+                return await repository.joinById(target.sessionId);
+              } on SessionsFailure {
+                return null;
+              }
+            },
+          );
+          if (!current()) return null;
+          final result = ref.read(joinSessionViewModelProvider);
+          if (result.status == JoinSessionStatus.joined) {
+            onJoined();
+            return null;
+          }
+          // Only retry an unavailable LAN route. Authorization and pin
+          // failures stay visible and must never lead to another transport.
+          if (result.notice case final code?) {
+            if (!JoinSessionViewModel.canFallBackFromLanDiagnostic(code)) {
+              return result.errorMessage;
+            }
+          }
+        } else if (await discover() case final target?) {
+          if (!eligible() || ref.read(joinSessionViewModelProvider).isJoining) {
+            return null;
+          }
+          final failure = await join.joinDiscovered(
+            target,
+            canCommit: eligible,
+          );
+          if (!current()) return null;
+          if (failure == null) {
+            onJoined();
+            return null;
+          }
+          if (failure != SessionsFailureKind.network &&
+              failure != SessionsFailureKind.manualRetry &&
+              failure != SessionsFailureKind.invalidCode &&
+              failure != SessionsFailureKind.expiredCode) {
+            return ref.read(joinSessionViewModelProvider).errorMessage;
+          }
+        } else if (!cloudAllowed) {
+          return 'Pair with the selected publisher on the local network.';
+        }
+        if (attempt < 2 && eligible()) {
+          await _waitForShortcutRetry();
+        }
+      }
+      return eligible()
+          ? '${settings.displayName} is unavailable. Check pairing and try the shortcut again.'
+          : null;
+    } finally {
+      if (current()) {
+        _shortcutRequest = null;
+        state = _idleStatus();
+      }
+    }
+  }
+
+  Future<void> _waitForShortcutRetry() async {
+    final ready = Completer<void>();
+    final timer = ref.read(autoConnectTimerFactoryProvider)(
+      const Duration(seconds: 3),
+      ready.complete,
+    );
+    void cancel() {
+      timer.cancel();
+      if (!ready.isCompleted) ready.complete();
+    }
+
+    _cancelShortcutDelay = cancel;
+    await ready.future;
+    if (identical(_cancelShortcutDelay, cancel)) _cancelShortcutDelay = null;
   }
 
   /// Drops scheduled retries. Attempt counts are kept, so a session that already used its
@@ -105,11 +284,11 @@ class AutoConnectController extends Notifier<AutoConnectStatus> {
   }
 
   Future<void> _evaluate() async {
-    if (_inFlight || !_attached) return;
+    if (_inFlight || !_attached || _shortcutRequest != null) return;
     final settings = _settings;
     final target = AutoConnectPolicy.pick(
       settings: settings,
-      paused: _paused,
+      paused: _paused || _shortcutPaused,
       stopped: _stopMessage != null,
       joinStatus: ref.read(joinSessionViewModelProvider).status,
       sessions: _lastSessions,
@@ -124,6 +303,7 @@ class AutoConnectController extends Notifier<AutoConnectStatus> {
   }
 
   Future<void> _attempt(DiscoverableSession target, String deviceName) async {
+    final pauseGeneration = _pauseGeneration;
     _inFlight = true;
     state = AutoConnectStatus(
       AutoConnectPhase.connecting,
@@ -137,6 +317,7 @@ class AutoConnectController extends Notifier<AutoConnectStatus> {
     } finally {
       _inFlight = false;
     }
+    if (!ref.mounted || pauseGeneration != _pauseGeneration) return;
     if (failure == null) {
       _attempts.remove(target.sessionId);
       _message = null;
@@ -169,6 +350,12 @@ class AutoConnectController extends Notifier<AutoConnectStatus> {
 
   AutoConnectStatus _idleStatus() {
     final settings = _settings;
+    if (_shortcutPaused) {
+      return AutoConnectStatus(
+        AutoConnectPhase.paused,
+        deviceName: settings.displayName,
+      );
+    }
     if (!settings.isActive) return AutoConnectStatus.off;
     final name = settings.displayName;
     if (_stopMessage case final message?) {

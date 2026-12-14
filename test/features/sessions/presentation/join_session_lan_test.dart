@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sonic_relay/app/di/app_providers.dart';
 import 'package:sonic_relay/app/di/lan_providers.dart';
 import 'package:sonic_relay/core/webrtc/connectivity_modes.dart';
+import 'package:sonic_relay/features/auto_connect/presentation/auto_connect_controller.dart';
+import 'package:sonic_relay/features/auto_connect/presentation/auto_connect_settings_notifier.dart';
 import 'package:sonic_relay/features/lan/data/lan_session_connector.dart';
 import 'package:sonic_relay/features/lan/domain/lan_failure.dart';
 import 'package:sonic_relay/features/lan/domain/lan_session_target.dart';
@@ -33,6 +35,7 @@ class FakeConnector implements LanSessionConnector {
   Future<StreamSession> connect(
     TrustedPublisher publisher, {
     List<String> discovered = const [],
+    bool Function()? canContinue,
   }) async {
     calls++;
     if (failure case final value?) throw value;
@@ -99,6 +102,7 @@ void main() {
         connectivityModeProvider.overrideWith(
           () => ConnectivityModeNotifier(mode),
         ),
+        lanEnabledProvider.overrideWithValue(ConnectivityModes.allowsLan(mode)),
         lanSessionConnectorProvider.overrideWithValue(connector),
         sessionsRepositoryProvider.overrideWithValue(cloud),
       ],
@@ -106,6 +110,86 @@ void main() {
     addTearDown(result.dispose);
     return result;
   }
+
+  Future<String?> runShortcut(ProviderContainer container) async {
+    await container.read(trustedPublisherStoreProvider).save(publisher);
+    await container.read(autoConnectSettingsProvider.future);
+    await container
+        .read(autoConnectSettingsProvider.notifier)
+        .select(publisher.publisherDeviceId, publisher.name);
+    return container
+        .read(autoConnectControllerProvider.notifier)
+        .connectShortcut(
+          canJoin: () => true,
+          prepare: () async {},
+          onJoined: () {},
+        );
+  }
+
+  test('shortcut joins the selected LAN publisher without cloud', () async {
+    final connector = FakeConnector();
+    final c = container(
+      mode: ConnectivityModes.lanOnly,
+      connector: connector,
+      cloud: CloudRepository(strict: true),
+    );
+
+    expect(await runShortcut(c), isNull);
+    expect(connector.calls, 1);
+    expect(c.read(joinSessionViewModelProvider).session?.isLan, isTrue);
+  });
+
+  test(
+    'shortcut cloud fallback matches the publisher ID even with duplicate names',
+    () async {
+      final connector = FakeConnector()
+        ..failure = const LanFailure(LanFailureCode.unreachable);
+      final cloud = CloudRepository(
+        sessions: const [
+          DiscoverableSession(
+            sessionId: 'wrong',
+            publisherDeviceId: 'different-device',
+            publisherDeviceName: 'DESKTOP-01',
+            status: 'live',
+            viewerCount: 0,
+            maxViewers: 4,
+          ),
+          DiscoverableSession(
+            sessionId: 'correct',
+            publisherDeviceId: '8f14e45f-ceea-467e-9b4a-1f3a2b6c7d8e',
+            publisherDeviceName: 'DESKTOP-01',
+            status: 'live',
+            viewerCount: 0,
+            maxViewers: 4,
+          ),
+        ],
+      );
+      final c = container(
+        mode: ConnectivityModes.auto,
+        connector: connector,
+        cloud: cloud,
+      );
+
+      expect(await runShortcut(c), isNull);
+      expect(cloud.joinedSessionId, 'correct');
+    },
+  );
+
+  test(
+    'shortcut does not fall back when the LAN credential is revoked',
+    () async {
+      final connector = FakeConnector()
+        ..failure = const LanFailure(LanFailureCode.revoked);
+      final c = container(
+        mode: ConnectivityModes.auto,
+        connector: connector,
+        cloud: CloudRepository(strict: true),
+      );
+
+      expect(await runShortcut(c), contains('removed'));
+      expect(connector.calls, 1);
+    },
+  );
 
   test('auto uses lan when reachable', () async {
     final connector = FakeConnector();

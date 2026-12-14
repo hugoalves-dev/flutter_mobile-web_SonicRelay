@@ -27,6 +27,8 @@ class _FakeRepository implements SessionsRepository {
   final List<String> joinedIds = [];
   final List<SessionsFailure?> results = [];
   Completer<void>? gate;
+  List<DiscoverableSession> discoverable = [];
+  int discoveries = 0;
 
   @override
   StreamSession? get currentSession => null;
@@ -47,7 +49,10 @@ class _FakeRepository implements SessionsRepository {
   Future<StreamSession> join(String code) => throw UnimplementedError();
 
   @override
-  Future<List<DiscoverableSession>> discover() async => const [];
+  Future<List<DiscoverableSession>> discover() async {
+    discoveries++;
+    return discoverable;
+  }
 
   @override
   Future<PublicRoomInfo> getPublicRoom() async =>
@@ -91,6 +96,18 @@ void main() {
   late _FakeTimers timers;
   late ProviderContainer container;
 
+  ProviderContainer createContainer({bool shortcutPaused = false}) {
+    final result = ProviderContainer(
+      overrides: [
+        sessionsRepositoryProvider.overrideWithValue(repository),
+        autoConnectTimerFactoryProvider.overrideWithValue(timers.create),
+        initialShortcutPauseProvider.overrideWithValue(shortcutPaused),
+      ],
+    );
+    addTearDown(result.dispose);
+    return result;
+  }
+
   Future<void> start({bool enabled = true, bool attached = true}) async {
     FlutterSecureStorage.setMockInitialValues({
       'autoConnect.enabled': enabled ? 'true' : 'false',
@@ -99,13 +116,7 @@ void main() {
     });
     repository = _FakeRepository();
     timers = _FakeTimers();
-    container = ProviderContainer(
-      overrides: [
-        sessionsRepositoryProvider.overrideWithValue(repository),
-        autoConnectTimerFactoryProvider.overrideWithValue(timers.create),
-      ],
-    );
-    addTearDown(container.dispose);
+    container = createContainer();
     await container.read(autoConnectSettingsProvider.future);
     if (attached) {
       container.read(autoConnectControllerProvider.notifier).attach();
@@ -300,6 +311,117 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(repository.joinedIds, ['s1']);
+  });
+
+  Future<String?> shortcut({void Function()? onJoined, bool canJoin = true}) =>
+      controller().connectShortcut(
+        canJoin: () => canJoin,
+        prepare: () async {},
+        onJoined: onJoined ?? () {},
+      );
+
+  test(
+    'shortcut joins only the configured publisher with auto-connect off',
+    () async {
+      await start(enabled: false, attached: false);
+      repository.discoverable = [
+        _session('public', publisher: '0b1e5a7a-0000-4000-8000-000000000001'),
+        _session('other', publisher: 'pub-2'),
+        _session('selected'),
+      ];
+      repository.gate = Completer<void>();
+      var completions = 0;
+
+      final first = shortcut(onJoined: () => completions++);
+      await Future<void>.delayed(Duration.zero);
+      await shortcut(onJoined: () => completions++);
+      repository.gate!.complete();
+      expect(await first, isNull);
+
+      expect(repository.joinedIds, ['selected']);
+      expect(completions, 1);
+      expect(
+        container.read(autoConnectSettingsProvider).requireValue.enabled,
+        isFalse,
+      );
+
+      await shortcut(canJoin: false);
+      expect(repository.joinedIds, ['selected']);
+    },
+  );
+
+  test(
+    'disconnect invalidates an in-flight join and suppresses auto-connect on restart',
+    () async {
+      await start(attached: false);
+      repository.discoverable = [_session('selected')];
+      repository.gate = Completer<void>();
+      final pending = shortcut(
+        onJoined: () => fail('Cancelled join navigated'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(repository.joinedIds, ['selected']);
+
+      await controller().disconnectShortcut();
+      repository.gate!.complete();
+      await pending;
+      expect(container.read(joinSessionViewModelProvider).session, isNull);
+      expect(timers.timers, isEmpty);
+
+      final storage = container.read(autoConnectStorageProvider);
+      final savedPause = await storage.readShortcutPause();
+      expect(savedPause, isTrue);
+      container = createContainer(shortcutPaused: savedPause);
+      await container.read(autoConnectSettingsProvider.future);
+      controller().attach();
+      await discover(repository.discoverable);
+      expect(repository.joinedIds, ['selected']);
+      expect(status().phase, AutoConnectPhase.paused);
+
+      await shortcut();
+      expect(await storage.readShortcutPause(), isFalse);
+      expect(repository.joinedIds, ['selected', 'selected']);
+    },
+  );
+
+  test('disconnect cancels a scheduled shortcut retry', () async {
+    await start(attached: false);
+    final pending = shortcut();
+    await Future<void>.delayed(Duration.zero);
+    expect(repository.discoveries, 1);
+    expect(timers.timers.single.isActive, isTrue);
+
+    await controller().disconnectShortcut();
+    await pending;
+    timers.timers.single.fire();
+    expect(repository.discoveries, 1);
+    expect(repository.joinedIds, isEmpty);
+  });
+
+  test(
+    'an unavailable publisher stops after three discovery attempts',
+    () async {
+      await start(attached: false);
+      final pending = shortcut();
+      for (var retry = 0; retry < 2; retry++) {
+        await Future<void>.delayed(Duration.zero);
+        timers.timers.last.fire();
+      }
+      expect(await pending, contains('Home PC is unavailable'));
+      expect(repository.discoveries, 3);
+      expect(repository.joinedIds, isEmpty);
+    },
+  );
+
+  test('a revoked cloud pairing stops retries', () async {
+    await start(attached: false);
+    repository.discoverable = [_session('selected')];
+    repository.results.add(
+      const SessionsFailure(SessionsFailureKind.notPaired, 'Pair again'),
+    );
+    expect(await shortcut(), 'Pair again');
+    expect(repository.joinedIds, ['selected']);
+    expect(timers.timers, isEmpty);
   });
 
   test('uses the policy retry schedule', () {

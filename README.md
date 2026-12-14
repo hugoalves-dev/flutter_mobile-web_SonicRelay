@@ -106,6 +106,42 @@ the shipped permission set is unchanged from before the swap.
 
 Pairing uses `POST /api/pairings/complete`, listing uses `GET /api/devices/{deviceId}/pairings`, and revocation uses `DELETE /api/pairings/{pairingId}`. Revocation blocks future joins but does not terminate a session that is already active.
 
+## Android publisher shortcuts
+
+On Android 7.1 (API 25) and later, long-press the SonicRelay app icon for
+**Connect to publisher** and **Disconnect from publisher**. Supported launchers
+can pin these actions. Pair with your desktop and select it in **Settings →
+Auto-connect**. For **Local network only**, choose a publisher paired on the
+LAN. The regular auto-connect switch can stay off.
+
+In **Samsung Modes and Routines**, create two routines:
+
+| When | Then |
+| --- | --- |
+| You arrive at work or join office Wi-Fi | **Apps → Open an app or do an app action → SonicRelay → Connect to publisher** |
+| You leave work or disconnect from office Wi-Fi | **Apps → Open an app or do an app action → SonicRelay → Disconnect from publisher** |
+
+Leave the desktop streaming. The connect action looks for the selected
+publisher's live session and joins without a code. If the publisher is
+unavailable, the viewer stops retrying after three attempts. The disconnect
+action stops playback on the phone and pauses auto-connect across app
+restarts. Use the Connect shortcut or **Resume** in SonicRelay to clear the
+pause. Manual joins are still available.
+
+Routine action availability depends on the One UI version. Android may
+require the phone to be unlocked before a routine can open the viewer. If
+the actions are missing from Routines or Android blocks the launch, unlock
+the phone and use the launcher shortcuts. The in-app join and Leave controls
+also work.
+
+Samsung compatibility has not been verified on a physical Galaxy device.
+Device verification should cover both actions in Routines and the launcher,
+pinning, locked and unlocked launch, foreground and background launch, a
+stopped process, and LAN and cloud sessions. For each transport, start the
+publisher ahead of the test, verify departure leaves its broadcast running,
+restart the viewer to check suppression, then confirm that the next Connect
+resumes playback.
+
 ## Session join flow
 
 After device setup and pairing, the viewer enters the separate temporary session code shown by the Windows publisher on `/join`. The app trims and normalizes it to uppercase, validates its shape locally, and sends only the session code:

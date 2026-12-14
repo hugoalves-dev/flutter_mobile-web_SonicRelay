@@ -63,7 +63,7 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
   // The old 4-12 pattern with hyphens let codes through that the server always rejected,
   // which surfaced to the user as a useless "invalid code".
   static final _validCode = RegExp(r'^[A-Z0-9]{6}$');
-  late final SessionsRepository _repository;
+  late SessionsRepository _repository;
 
   @override
   JoinSessionState build() {
@@ -71,7 +71,20 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
     return const JoinSessionState();
   }
 
+  void cancelJoin() => state = JoinSessionState(code: state.code);
+
+  bool _isCurrent(JoinSessionState attempt) =>
+      ref.mounted && identical(state, attempt);
+
+  bool _canCommit(JoinSessionState attempt, bool Function()? canCommit) {
+    if (!_isCurrent(attempt)) return false;
+    if (canCommit?.call() != false) return true;
+    cancelJoin();
+    return false;
+  }
+
   void updateCode(String value) {
+    if (state.isJoining) return;
     // Strip whitespace and hyphens anywhere in the string, not just at the ends, so a code
     // that was pasted or read aloud with separators still normalises to what the server wants.
     state = JoinSessionState(
@@ -80,6 +93,7 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
   }
 
   Future<void> join() async {
+    if (state.isJoining) return;
     if (!_validCode.hasMatch(state.code)) {
       state = JoinSessionState(
         code: state.code,
@@ -88,20 +102,23 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
       return;
     }
 
-    state = JoinSessionState(
+    final attempt = state = JoinSessionState(
       code: state.code,
       status: JoinSessionStatus.joining,
     );
     try {
       final session = await _repository.join(state.code);
+      if (!_isCurrent(attempt)) return;
       state = JoinSessionState(
         code: state.code,
         status: JoinSessionStatus.joined,
         session: session,
       );
     } on SessionsFailure catch (error) {
+      if (!_isCurrent(attempt)) return;
       _applyFailure(error);
     } catch (_) {
+      if (!_isCurrent(attempt)) return;
       state = JoinSessionState(
         code: state.code,
         status: JoinSessionStatus.failed,
@@ -130,15 +147,20 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
   /// error is reported as [SessionsFailureKind.network], which only ever earns a bounded
   /// retry.
   Future<SessionsFailureKind?> joinDiscovered(
-    DiscoverableSession session,
-  ) async {
-    state = JoinSessionState(
+    DiscoverableSession session, {
+    bool Function()? canCommit,
+  }) async {
+    if (state.isJoining) return SessionsFailureKind.manualRetry;
+    final attempt = state = JoinSessionState(
       code: state.code,
       status: JoinSessionStatus.joining,
       retryTarget: session,
     );
     try {
       final joined = await _repository.joinById(session.sessionId);
+      if (!_canCommit(attempt, canCommit)) {
+        return SessionsFailureKind.manualRetry;
+      }
       state = JoinSessionState(
         code: state.code,
         status: JoinSessionStatus.joined,
@@ -146,9 +168,15 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
       );
       return null;
     } on SessionsFailure catch (error) {
+      if (!_canCommit(attempt, canCommit)) {
+        return SessionsFailureKind.manualRetry;
+      }
       _applyFailure(error, retryTarget: session);
       return error.kind;
     } catch (_) {
+      if (!_canCommit(attempt, canCommit)) {
+        return SessionsFailureKind.manualRetry;
+      }
       state = JoinSessionState(
         code: state.code,
         status: JoinSessionStatus.failed,
@@ -161,21 +189,25 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
   }
 
   Future<void> joinPublicRoom(String sessionId) async {
-    state = JoinSessionState(
+    if (state.isJoining) return;
+    final attempt = state = JoinSessionState(
       code: state.code,
       status: JoinSessionStatus.joining,
       retryPublicRoomSessionId: sessionId,
     );
     try {
       final joined = await _repository.joinById(sessionId);
+      if (!_isCurrent(attempt)) return;
       state = JoinSessionState(
         code: state.code,
         status: JoinSessionStatus.joined,
         session: joined,
       );
     } on SessionsFailure catch (error) {
+      if (!_isCurrent(attempt)) return;
       _applyFailure(error, retryPublicRoomSessionId: sessionId);
     } catch (_) {
+      if (!_isCurrent(attempt)) return;
       state = JoinSessionState(
         code: state.code,
         status: JoinSessionStatus.failed,
@@ -194,8 +226,13 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
   /// name for both); in `lanOnly` the failure is reported and RelayControl is
   /// never contacted. Security failures (revoked, unknown, wrong certificate)
   /// are always reported rather than papered over.
-  Future<void> joinLan(TrustedPublisher publisher) async {
-    state = JoinSessionState(
+  Future<void> joinLan(
+    TrustedPublisher publisher, {
+    Future<StreamSession?> Function()? cloudFallback,
+    bool Function()? canCommit,
+  }) async {
+    if (state.isJoining) return;
+    final attempt = state = JoinSessionState(
       code: state.code,
       status: JoinSessionStatus.joining,
       retryLanPublisher: publisher,
@@ -210,15 +247,24 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
           const <String>[];
       final session = await ref
           .read(lanSessionConnectorProvider)
-          .connect(publisher, discovered: discovered);
+          .connect(
+            publisher,
+            discovered: discovered,
+            canContinue: () =>
+                _isCurrent(attempt) && canCommit?.call() != false,
+          );
+      if (!_canCommit(attempt, canCommit)) return;
       state = JoinSessionState(
         code: state.code,
         status: JoinSessionStatus.joined,
         session: session,
       );
     } on LanFailure catch (failure) {
+      if (!_canCommit(attempt, canCommit)) return;
       if (mode == ConnectivityModes.auto && _canFallBack(failure.code)) {
-        final cloud = await _cloudSessionFor(publisher);
+        final cloud =
+            await (cloudFallback?.call() ?? _cloudSessionFor(publisher));
+        if (!_canCommit(attempt, canCommit)) return;
         if (cloud != null) {
           state = JoinSessionState(
             code: state.code,
@@ -235,11 +281,15 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
         status: JoinSessionStatus.failed,
         errorMessage: failure.message,
         notice: failure.code.diagnosticCode,
-        retryable: true,
+        retryable: cloudFallback == null,
         retryLanPublisher: publisher,
       );
     }
   }
+
+  static bool canFallBackFromLanDiagnostic(String diagnostic) => LanFailureCode
+      .values
+      .any((code) => code.diagnosticCode == diagnostic && _canFallBack(code));
 
   static bool _canFallBack(LanFailureCode code) => switch (code) {
     LanFailureCode.unreachable ||

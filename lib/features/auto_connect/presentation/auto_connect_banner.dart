@@ -12,7 +12,9 @@ import 'auto_connect_controller.dart';
 /// network recovery, and shows the auto-connect status. Being on the join page is what
 /// keeps auto-connect from ever replacing a session that is already playing.
 class AutoConnectBanner extends ConsumerStatefulWidget {
-  const AutoConnectBanner({super.key});
+  const AutoConnectBanner({super.key, this.discoverCloud = true});
+
+  final bool discoverCloud;
 
   @override
   ConsumerState<AutoConnectBanner> createState() => _AutoConnectBannerState();
@@ -29,6 +31,7 @@ class _AutoConnectBannerState extends ConsumerState<AutoConnectBanner>
     super.initState();
     _controller = ref.read(autoConnectControllerProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
+    if (!widget.discoverCloud) return;
     ref.listenManual(discoverableSessionsProvider, (_, next) {
       if (next case AsyncData(:final value)) {
         unawaited(_controller.onDiscovery(value));
@@ -46,6 +49,7 @@ class _AutoConnectBannerState extends ConsumerState<AutoConnectBanner>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!widget.discoverCloud) return;
     final visible = ModalRoute.of(context)?.isCurrent ?? true;
     if (visible == _visible) return;
     _visible = visible;
@@ -67,7 +71,7 @@ class _AutoConnectBannerState extends ConsumerState<AutoConnectBanner>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_network?.cancel());
-    _controller.detach();
+    if (widget.discoverCloud) _controller.detach();
     super.dispose();
   }
 
@@ -77,13 +81,18 @@ class _AutoConnectBannerState extends ConsumerState<AutoConnectBanner>
   }
 
   void _refreshDiscovery() {
-    if (mounted) ref.invalidate(discoverableSessionsProvider);
+    if (mounted && widget.discoverCloud) {
+      ref.invalidate(discoverableSessionsProvider);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final status = ref.watch(autoConnectControllerProvider);
-    if (status.phase == AutoConnectPhase.off) return const SizedBox.shrink();
+    if (status.phase == AutoConnectPhase.off ||
+        (!widget.discoverCloud && status.phase != AutoConnectPhase.paused)) {
+      return const SizedBox.shrink();
+    }
 
     final theme = Theme.of(context);
     final device = status.deviceName ?? 'the selected device';
@@ -124,7 +133,21 @@ class _AutoConnectBannerState extends ConsumerState<AutoConnectBanner>
           ),
           if (status.phase == AutoConnectPhase.paused)
             TextButton(
-              onPressed: _controller.resume,
+              onPressed: () async {
+                try {
+                  await _controller.resume();
+                } on Object {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Unable to save auto-connect preferences.',
+                        ),
+                      ),
+                    );
+                  }
+                }
+              },
               child: const Text('Resume'),
             ),
         ],
