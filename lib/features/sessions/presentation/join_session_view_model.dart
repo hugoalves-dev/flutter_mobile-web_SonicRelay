@@ -284,6 +284,16 @@ class JoinSessionViewModel extends Notifier<JoinSessionState> {
         retryable: cloudFallback == null,
         retryLanPublisher: publisher,
       );
+    } on Object {
+      if (!_canCommit(attempt, canCommit)) return;
+      state = JoinSessionState(
+        code: state.code,
+        status: JoinSessionStatus.failed,
+        errorMessage:
+            'Unable to reach the selected publisher on the local network.',
+        retryable: cloudFallback == null,
+        retryLanPublisher: publisher,
+      );
     }
   }
 

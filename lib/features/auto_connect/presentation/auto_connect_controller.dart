@@ -216,10 +216,10 @@ class AutoConnectController extends Notifier<AutoConnectStatus> {
           }
           // Only retry an unavailable LAN route. Authorization and pin
           // failures stay visible and must never lead to another transport.
-          if (result.notice case final code?) {
-            if (!JoinSessionViewModel.canFallBackFromLanDiagnostic(code)) {
-              return result.errorMessage;
-            }
+          final diagnostic = result.notice;
+          if (diagnostic == null ||
+              !JoinSessionViewModel.canFallBackFromLanDiagnostic(diagnostic)) {
+            return result.errorMessage;
           }
         } else if (await discover() case final target?) {
           if (!eligible() || ref.read(joinSessionViewModelProvider).isJoining) {

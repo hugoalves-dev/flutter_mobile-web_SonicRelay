@@ -25,7 +25,7 @@ const publisher = TrustedPublisher(
 );
 
 class FakeConnector implements LanSessionConnector {
-  LanFailure? failure;
+  Object? failure;
   int calls = 0;
 
   @override
@@ -188,6 +188,25 @@ void main() {
 
       expect(await runShortcut(c), contains('removed'));
       expect(connector.calls, 1);
+    },
+  );
+
+  test(
+    'an unexpected LAN error leaves the shortcut ready for another try',
+    () async {
+      final connector = FakeConnector()..failure = StateError('socket closed');
+      final c = container(
+        mode: ConnectivityModes.lanOnly,
+        connector: connector,
+        cloud: CloudRepository(strict: true),
+      );
+
+      expect(await runShortcut(c), contains('Unable to reach'));
+      expect(c.read(joinSessionViewModelProvider).isJoining, isFalse);
+
+      connector.failure = null;
+      expect(await runShortcut(c), isNull);
+      expect(c.read(joinSessionViewModelProvider).session?.isLan, isTrue);
     },
   );
 
