@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../app/di/app_providers.dart';
+import '../../../app/di/lan_providers.dart';
 import '../../../app/theme/app_spacing.dart';
 import '../../../core/diagnostics/diagnostic_log.dart';
 import '../../../core/widgets/sonic_button.dart';
@@ -131,7 +132,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       final isPaired =
                           ref.watch(deviceReadinessProvider).status ==
                           DeviceReadinessStatus.ready;
-                      if (!isPaired) return const SizedBox.shrink();
+                      final hasLanPublisher =
+                          ref.watch(lanEnabledProvider) &&
+                          (ref
+                                  .watch(trustedPublishersProvider)
+                                  .value
+                                  ?.isNotEmpty ??
+                              false);
+                      if (!isPaired && !hasLanPublisher) {
+                        return const SizedBox.shrink();
+                      }
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [

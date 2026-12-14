@@ -23,17 +23,23 @@ class _SessionWaitingPageState extends ConsumerState<SessionWaitingPage> {
   bool _started = false;
   bool _connectionStarted = false;
   bool _handedOff = false;
+  bool _joinCancelled = false;
   ListenerViewModel? _listener;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    ref.listenManual(joinSessionViewModelProvider, (previous, next) {
+      if (previous?.session != null && next.session == null) {
+        _joinCancelled = true;
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
   Future<void> _start() async {
-    if (_started) return;
+    if (!mounted || _started) return;
     _started = true;
 
     final session = ref.read(joinSessionViewModelProvider).session;
@@ -59,7 +65,8 @@ class _SessionWaitingPageState extends ConsumerState<SessionWaitingPage> {
     }
 
     sonicLog('Waiting', 'signaling opened -> navigating to /listener');
-    if (mounted) {
+    if (mounted &&
+        identical(ref.read(joinSessionViewModelProvider).session, session)) {
       _handedOff = true;
       context.go('/listener');
     }
@@ -67,7 +74,7 @@ class _SessionWaitingPageState extends ConsumerState<SessionWaitingPage> {
 
   @override
   void dispose() {
-    if (_connectionStarted && !_handedOff) {
+    if (_connectionStarted && !_handedOff && !_joinCancelled) {
       unawaited(_listener!.leave());
     }
     super.dispose();

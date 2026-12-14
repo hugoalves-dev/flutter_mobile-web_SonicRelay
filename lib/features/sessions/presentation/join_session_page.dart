@@ -85,9 +85,12 @@ class JoinSessionPage extends ConsumerWidget {
                       status: ConnectionStatus.connecting,
                     ),
                   ),
+                  const SizedBox(height: AppSpacing.lg),
+                  AutoConnectBanner(
+                    key: ValueKey(cloudEnabled),
+                    discoverCloud: cloudEnabled,
+                  ),
                   if (cloudEnabled) ...[
-                    const SizedBox(height: AppSpacing.lg),
-                    const AutoConnectBanner(),
                     Text(
                       'Enter session code',
                       style: Theme.of(context).textTheme.headlineMedium,

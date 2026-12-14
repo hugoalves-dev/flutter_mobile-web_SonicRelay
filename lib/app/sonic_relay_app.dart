@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:quick_actions/quick_actions.dart';
 
 import '../core/diagnostics/sonic_log.dart';
 import '../core/webrtc/connectivity_modes.dart';
 import '../core/widgets/sonic_text_field.dart';
+import '../features/auto_connect/presentation/publisher_shortcuts.dart';
 import '../features/listener/presentation/listener_view_model.dart';
 import 'di/app_providers.dart';
 import 'di/lan_providers.dart';
@@ -14,7 +16,9 @@ import 'router/app_router.dart';
 import 'theme/app_theme.dart';
 
 class SonicRelayApp extends ConsumerStatefulWidget {
-  const SonicRelayApp({super.key});
+  const SonicRelayApp({super.key, this.shortcutInbox});
+
+  final PublisherShortcutInbox? shortcutInbox;
 
   @override
   ConsumerState<SonicRelayApp> createState() => _SonicRelayAppState();
@@ -22,10 +26,14 @@ class SonicRelayApp extends ConsumerStatefulWidget {
 
 class _SonicRelayAppState extends ConsumerState<SonicRelayApp>
     with WidgetsBindingObserver {
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
+  bool _shortcutsBound = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    didChangeLocales(null);
     // Send the tagged signaling/WebRTC/background lines to the log the user can
     // export, not just to logcat — which is out of reach on the phone that has
     // actually been streaming unattended.
@@ -37,9 +45,49 @@ class _SonicRelayAppState extends ConsumerState<SonicRelayApp>
 
   @override
   void dispose() {
+    widget.shortcutInbox?.unbind();
     setSonicLogSink(null);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    if (widget.shortcutInbox == null) return;
+    final locale = WidgetsBinding.instance.platformDispatcher.locale;
+    unawaited(
+      const QuickActions()
+          .setShortcutItems(
+            PublisherShortcut.values
+                .map((action) => action.item(locale))
+                .toList(),
+          )
+          .catchError(
+            (Object error) =>
+                sonicLog('Shortcuts', 'Registration failed: $error'),
+          ),
+    );
+  }
+
+  void _bindShortcuts() {
+    final inbox = widget.shortcutInbox;
+    if (inbox == null || _shortcutsBound) return;
+    _shortcutsBound = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      inbox.bind((action) {
+        unawaited(
+          ref
+              .read(publisherShortcutCoordinatorProvider)
+              .dispatch(
+                action,
+                showMessage: (message) => _messenger.currentState?.showSnackBar(
+                  SnackBar(content: Text(message)),
+                ),
+              ),
+        );
+      });
+    });
   }
 
   @override
@@ -86,7 +134,9 @@ class _SonicRelayAppState extends ConsumerState<SonicRelayApp>
       );
     }
     ref.watch(deviceReadinessProvider);
+    _bindShortcuts();
     return MaterialApp.router(
+      scaffoldMessengerKey: _messenger,
       title: 'SonicRelay',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,

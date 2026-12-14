@@ -11,7 +11,15 @@ class AutoConnectStorage {
   static const _deviceIdKey = 'autoConnect.publisherDeviceId';
   static const _deviceNameKey = 'autoConnect.publisherDeviceName';
 
+  static const _shortcutPauseKey = 'autoConnect.shortcutPaused';
+
   final FlutterSecureStorage _storage;
+
+  Future<bool> readShortcutPause() async =>
+      await _storage.read(key: _shortcutPauseKey) == 'true';
+
+  Future<void> writeShortcutPause(bool paused) =>
+      _writeOrDelete(_shortcutPauseKey, paused ? 'true' : null);
 
   Future<AutoConnectSettings> read() async {
     final enabled = await _storage.read(key: _enabledKey);

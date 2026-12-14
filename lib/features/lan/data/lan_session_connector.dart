@@ -30,6 +30,7 @@ class LanSessionConnector {
   Future<StreamSession> connect(
     TrustedPublisher publisher, {
     List<String> discovered = const [],
+    bool Function()? canContinue,
   }) async {
     final endpoints = <String>{
       ...discovered,
@@ -44,6 +45,7 @@ class LanSessionConnector {
     );
 
     for (final endpoint in endpoints) {
+      if (canContinue?.call() == false) break;
       final uri = Uri.parse('wss://$endpoint/lan/v1/signaling');
       final String? sessionId;
       try {
@@ -55,6 +57,7 @@ class LanSessionConnector {
         sonicLog('LAN', 'endpoint unreachable: $endpoint');
         continue;
       }
+      if (canContinue?.call() == false) break;
       if (sessionId == null) continue;
       await _store.updateEndpoints(publisher.publisherDeviceId, [endpoint]);
       return StreamSession(
