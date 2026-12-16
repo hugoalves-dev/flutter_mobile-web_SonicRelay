@@ -97,6 +97,8 @@ class AutoConnectController extends Notifier<AutoConnectStatus> {
   void pauseAfterLeave(String? sessionId) {
     _paused = true;
     _pauseGeneration++;
+    _shortcutRequest = null;
+    _cancelShortcutDelay?.call();
     cancelPending();
     state = _idleStatus();
   }
@@ -112,8 +114,6 @@ class AutoConnectController extends Notifier<AutoConnectStatus> {
   }
 
   Future<void> disconnectShortcut() {
-    _shortcutRequest = null;
-    _cancelShortcutDelay?.call();
     pauseAfterLeave(null);
     ref.read(joinSessionViewModelProvider.notifier).cancelJoin();
     return _setShortcutPause(true);

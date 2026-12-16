@@ -384,6 +384,34 @@ void main() {
     },
   );
 
+  test(
+    'manual leave cancels a pending shortcut but allows a new one',
+    () async {
+      await start(enabled: false, attached: false);
+      final pending = shortcut(
+        onJoined: () => fail('Cancelled join navigated'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final retry = timers.timers.single;
+      expect(retry.isActive, isTrue);
+      expect(repository.discoveries, 1);
+
+      repository.discoverable = [_session('selected')];
+      controller().pauseAfterLeave('previous-session');
+      retry.fire();
+      await pending;
+
+      expect(retry.cancelled, isTrue);
+      expect(repository.discoveries, 1);
+      expect(repository.joinedIds, isEmpty);
+
+      var joined = false;
+      expect(await shortcut(onJoined: () => joined = true), isNull);
+      expect(repository.joinedIds, ['selected']);
+      expect(joined, isTrue);
+    },
+  );
+
   test('disconnect cancels a scheduled shortcut retry', () async {
     await start(attached: false);
     final pending = shortcut();

@@ -15,6 +15,10 @@ on:
         description: Commit containing the persisted release version
         required: true
         type: string
+      promote_to_production:
+        description: Promote this exact beta release to Google Play production
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       version_name:
@@ -220,3 +224,22 @@ jobs:
             --skip_upload_images true \
             --skip_upload_screenshots true \
             --skip_upload_changelogs false
+
+      - name: Promote this version from beta to production
+        if: inputs.promote_to_production
+        env:
+          PLAY_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          fastlane supply \
+            --track "$PLAY_TRACK" \
+            --track_promote_to production \
+            --track_promote_release_status completed \
+            --version_code "$PLAY_VERSION_CODE" \
+            --json_key play-service-account.json \
+            --package_name "$ANDROID_PACKAGE_NAME" \
+            --skip_upload_apk true \
+            --skip_upload_aab true \
+            --skip_upload_metadata true \
+            --skip_upload_images true \
+            --skip_upload_screenshots true \
+            --skip_upload_changelogs true

@@ -1,7 +1,9 @@
 <en-US>
 - Android shortcuts can connect to your selected paired publisher and stop playback, including from compatible routines.
+- Leaving a session manually cancels pending attempts to connect from a shortcut.
 </en-US>
 
 <pt-BR>
 - Use atalhos do Android para conectar ao transmissor pareado que você escolheu ou parar a reprodução, inclusive em rotinas compatíveis.
+- Sair de uma sessão manualmente cancela as tentativas pendentes de conexão iniciadas por um atalho.
 </pt-BR>

@@ -418,4 +418,6 @@ jobs:
       version_name: ${{ needs.version.outputs.version_name }}
       version_code: ${{ needs.version.outputs.version_code }}
       source_ref: ${{ needs.release.outputs.release_commit }}
+      # Production is opt-in per release; normal pushes still publish only to beta.
+      promote_to_production: ${{ endsWith(github.event.head_commit.message, '[play-production]') }}
     secrets: inherit
